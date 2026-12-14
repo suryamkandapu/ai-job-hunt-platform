@@ -417,6 +417,15 @@ function ProfileInner() {
     return null
   }
 
+  function syncRagChunks(userId) {
+    if (!userId) return
+    fetch("/api/sync-rag-chunks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: userId }),
+    }).catch(() => {})
+  }
+
   async function save() {
     const keys = bulk ? ALL_SECTIONS : [editing]
     const errs = validate(draft, keys)
@@ -463,6 +472,7 @@ function ProfileInner() {
         if (error) throw error
       }
 
+      syncRagChunks(user.id)
       await loadProfile()
       setEditing(null)
       setDraft(null)
@@ -499,6 +509,7 @@ function ProfileInner() {
         .from('user_profiles')
         .upsert({ user_id: user.id, resume_text: data.resumeText, skills, target_roles: roles })
       if (error) throw error
+      syncRagChunks(user.id)
       await loadProfile()
       flash('Resume uploaded and parsed')
     } catch (err) {

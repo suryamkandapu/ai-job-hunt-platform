@@ -242,7 +242,7 @@ def build_resume_chunks(
         )
 
     # 2. Resume text: split into smaller overlapping chunks.
-    resume_text = _clean_text(profile.get("resume_text"))
+    resume_text = str(profile.get("resume_text") or "").strip()
 
     if resume_text:
         resume_parts = _split_resume_text(

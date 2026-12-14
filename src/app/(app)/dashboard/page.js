@@ -186,6 +186,8 @@ export default function DashboardPage() {
   const [actionError, setActionError] = useState('')
   const [copiedId, setCopiedId] = useState(null)
   const [expandedId, setExpandedId] = useState(null)
+  const [ragByJobId, setRagByJobId] = useState({})
+  const [ragLoadingId, setRagLoadingId] = useState(null)
 
   const router = useRouter()
   const supabase = createClient()
@@ -359,6 +361,43 @@ export default function DashboardPage() {
     setAllJobs((prev) =>
       prev.map((j) => (j.job_id === jobId ? { ...j, status: newStatus } : j))
     )
+  }
+
+  async function handleDeepRag(jobId) {
+    if (!jobId) return
+    if (ragByJobId[jobId]) {
+      setRagByJobId((prev) => {
+        const next = { ...prev }
+        delete next[jobId]
+        return next
+      })
+      return
+    }
+    setActionError('')
+    setRagLoadingId(jobId)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      const res = await fetch('/api/analyze-job-rag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user?.id,
+          job_id: jobId,
+          top_k_per_query: 3,
+          max_total_chunks: 8,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || data.ok === false) {
+        setActionError(data.error || 'Deep RAG analysis failed.')
+      } else {
+        setRagByJobId((prev) => ({ ...prev, [jobId]: data.rag_result || data }))
+      }
+    } catch {
+      setActionError('Could not run Deep RAG analysis.')
+    } finally {
+      setRagLoadingId(null)
+    }
   }
 
   function copyPitch(pitchText, jobId) {
@@ -729,7 +768,73 @@ export default function DashboardPage() {
                     </div>
                   )}
 
+                  {ragByJobId[row.job_id] && (
+                    <div className="mt-4 space-y-3 rounded-xl border border-[#DDD8CB] bg-[#FBFAF6] p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold uppercase tracking-wider text-[#0B6E4F]">
+                          Deep RAG Breakdown · Score {ragByJobId[row.job_id]?.analysis?.overall_fit_score ?? row.fit_score}%
+                        </span>
+                        <span className="text-[#5E6158]">
+                          Eligible: {ragByJobId[row.job_id]?.analysis?.eligible ? 'Yes' : 'Check details'}
+                        </span>
+                      </div>
+
+                      {ragByJobId[row.job_id]?.analysis?.score_breakdown && (
+                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                          {[
+                            ['Req Skills', ragByJobId[row.job_id].analysis.score_breakdown.required_skills_score ?? ragByJobId[row.job_id].analysis.score_breakdown.required_skills],
+                            ['Pref Skills', ragByJobId[row.job_id].analysis.score_breakdown.preferred_skills_score ?? ragByJobId[row.job_id].analysis.score_breakdown.preferred_skills],
+                            ['Projects', ragByJobId[row.job_id].analysis.score_breakdown.project_relevance_score ?? ragByJobId[row.job_id].analysis.score_breakdown.project_relevance],
+                            ['Experience', ragByJobId[row.job_id].analysis.score_breakdown.experience_relevance_score ?? ragByJobId[row.job_id].analysis.score_breakdown.experience_relevance],
+                            ['Eligibility', ragByJobId[row.job_id].analysis.score_breakdown.eligibility_score ?? ragByJobId[row.job_id].analysis.score_breakdown.eligibility],
+                          ].map(([lbl, scoreVal]) => (
+                            <div key={lbl} className="rounded border border-[#EDE9DD] bg-white px-2 py-1.5 text-center">
+                              <span className="block text-[10px] text-[#5E6158]">{lbl}</span>
+                              <span className="font-semibold tabular-nums text-[#12130F]">{scoreVal ?? 0}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {(() => {
+                        const analysisObj = ragByJobId[row.job_id]?.analysis || {}
+                        const evidenceItems = [
+                          ...(analysisObj.relevant_projects || []),
+                          ...(analysisObj.relevant_experience || []),
+                          ...(analysisObj.verified_evidence || []),
+                        ]
+                        if (!evidenceItems.length) return null
+                        return (
+                          <div className="space-y-1.5">
+                            <p className="font-semibold uppercase tracking-wider text-[#5E6158]">Verified Evidence</p>
+                            {evidenceItems.slice(0, 3).map((ev, i) => (
+                              <div key={i} className="rounded border border-[#EDE9DD] bg-white p-2.5">
+                                <p className="font-medium text-[#0B6E4F]">
+                                  {ev.source_section || ev.section}
+                                  {(ev.claim || ev.source_title) ? ` · ${ev.claim || ev.source_title}` : ''}
+                                </p>
+                                <p className="mt-0.5 italic text-[#3F4139]">“{ev.evidence_quote || ev.quote}”</p>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      })()}
+                    </div>
+                  )}
+
                   <div className="mt-auto flex flex-wrap items-center gap-2.5 border-t border-[#EDE9DD] pt-4">
+                    <button
+                      type="button"
+                      onClick={() => handleDeepRag(row.job_id)}
+                      disabled={ragLoadingId === row.job_id}
+                      className={`rounded-lg border border-[#0B6E4F]/35 bg-[#0B6E4F]/10 px-3.5 py-2 text-sm font-medium text-[#0B6E4F] transition hover:bg-[#0B6E4F] hover:text-white disabled:opacity-50 ${focusRing}`}
+                    >
+                      {ragLoadingId === row.job_id
+                        ? 'Running RAG...'
+                        : ragByJobId[row.job_id]
+                          ? 'Hide RAG'
+                          : '✦ Deep RAG'}
+                    </button>
                     <button
                       onClick={() => copyPitch(row.pitch_text, row.job_id)}
                       disabled={!row.pitch_text}

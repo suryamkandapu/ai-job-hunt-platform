@@ -66,6 +66,7 @@ function Spinner() {
 
 export default function AnalyzePage() {
   const [jdText, setJdText] = useState('')
+  const [useDeepRag, setUseDeepRag] = useState(true)
   const [sourceUrl, setSourceUrl] = useState('')
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -110,27 +111,64 @@ export default function AnalyzePage() {
     setResult(null)
 
     try {
-      const res = await fetch('/api/analyze-job', {
+      const { data: { user } } = await supabase.auth.getUser()
+      const endpoint = useDeepRag && user?.id ? '/api/analyze-job-rag' : '/api/analyze-job'
+      const payload =
+        endpoint === '/api/analyze-job-rag'
+          ? {
+              user_id: user.id,
+              jd_text: jdText,
+              sourceUrl,
+              top_k_per_query: 3,
+              max_total_chunks: 8,
+            }
+          : {
+              jdText,
+              sourceUrl,
+              resumeText: profile?.resume_text,
+              skills: profile?.skills,
+              targetRoles: profile?.target_roles,
+              collegeName: profile?.college_name,
+              degree: profile?.degree,
+              specialization: profile?.specialization,
+              graduationYear: profile?.graduation_year,
+              cgpa: profile?.cgpa,
+            }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jdText,
-          sourceUrl,
-          resumeText: profile?.resume_text,
-          skills: profile?.skills,
-          targetRoles: profile?.target_roles,
-          collegeName: profile?.college_name,
-          degree: profile?.degree,
-          specialization: profile?.specialization,
-          graduationYear: profile?.graduation_year,
-          cgpa: profile?.cgpa,
-        }),
+        body: JSON.stringify(payload),
       })
       const data = await res.json()
-      if (data.error) {
-        setError(data.error)
+      if (data.error || data.ok === false) {
+        setError(data.error || 'Failed to analyze.')
       } else {
-        setResult(data)
+        const ragAnalysis = data.rag_result?.analysis
+        const ragRecs = data.rag_result?.resume_recommendations
+        const derivedPitch =
+          data.pitch ||
+          (ragRecs
+            ? [
+                ragRecs.projects_to_highlight?.length
+                  ? `Key projects: ${ragRecs.projects_to_highlight.join(', ')}.`
+                  : '',
+                ragRecs.skills_to_emphasize?.length
+                  ? `Emphasize: ${ragRecs.skills_to_emphasize.join(', ')}.`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : '')
+
+        setResult({
+          ...data,
+          jdText: data.jdText || jdText,
+          sourceUrl: data.sourceUrl || sourceUrl,
+          pitch: derivedPitch,
+          ragAnalysis,
+          ragRecommendations: ragRecs,
+        })
       }
     } catch (err) {
       setError('Failed to analyze. Try again.')
@@ -300,6 +338,21 @@ export default function AnalyzePage() {
               </p>
             )}
 
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[#DDD8CB] bg-[#FBFAF6] px-3.5 py-2.5 text-sm">
+              <div>
+                <span className="font-medium text-[#12130F]">Evidence-grounded Deep RAG</span>
+                <span className="block text-xs text-[#5E6158]">
+                  Retrieves resume &amp; project chunks with verified quotes and 5-part score breakdown
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={useDeepRag}
+                onChange={(e) => setUseDeepRag(e.target.checked)}
+                className="h-4 w-4 accent-[#0B6E4F]"
+              />
+            </label>
+
             <button
               type="button"
               onClick={handleAnalyze}
@@ -348,6 +401,46 @@ export default function AnalyzePage() {
                 </div>
               </div>
             )}
+
+            {result.ragAnalysis?.score_breakdown && (
+              <div className="mt-4 grid grid-cols-2 gap-2 rounded-lg border border-[#DDD8CB] bg-[#FBFAF6] p-3.5 sm:grid-cols-5">
+                {[
+                  ['Req Skills', result.ragAnalysis.score_breakdown.required_skills_score ?? result.ragAnalysis.score_breakdown.required_skills],
+                  ['Pref Skills', result.ragAnalysis.score_breakdown.preferred_skills_score ?? result.ragAnalysis.score_breakdown.preferred_skills],
+                  ['Projects', result.ragAnalysis.score_breakdown.project_relevance_score ?? result.ragAnalysis.score_breakdown.project_relevance],
+                  ['Experience', result.ragAnalysis.score_breakdown.experience_relevance_score ?? result.ragAnalysis.score_breakdown.experience_relevance],
+                  ['Eligibility', result.ragAnalysis.score_breakdown.eligibility_score ?? result.ragAnalysis.score_breakdown.eligibility],
+                ].map(([label, val]) => (
+                  <div key={label} className="rounded bg-white px-2.5 py-2 text-center border border-[#EDE9DD]">
+                    <p className="text-[11px] text-[#5E6158]">{label}</p>
+                    <p className="mt-0.5 text-sm font-semibold tabular-nums text-[#12130F]">{val ?? 0}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(() => {
+              const evidenceItems = [
+                ...(result.ragAnalysis?.relevant_projects || []),
+                ...(result.ragAnalysis?.relevant_experience || []),
+                ...(result.ragAnalysis?.verified_evidence || []),
+              ]
+              if (!evidenceItems.length) return null
+              return (
+                <div className="mt-4 space-y-2">
+                  <p className="text-xs font-medium uppercase tracking-wider text-[#5E6158]">Verified resume evidence</p>
+                  {evidenceItems.slice(0, 4).map((ev, idx) => (
+                    <div key={idx} className="rounded-lg border border-[#EDE9DD] bg-[#FBFAF6] px-3.5 py-2.5 text-xs">
+                      <p className="font-semibold text-[#0B6E4F]">
+                        {ev.source_section || ev.section}
+                        {(ev.claim || ev.source_title) ? ` · ${ev.claim || ev.source_title}` : ''}
+                      </p>
+                      <p className="mt-1 italic text-[#3F4139]">“{ev.evidence_quote || ev.quote}”</p>
+                    </div>
+                  ))}
+                </div>
+              )
+            })()}
 
             {result.pitch && (
               <div className="mt-4 rounded-lg border-l-2 border-[#0B6E4F] bg-[#F5F2EA] p-4 text-sm leading-relaxed text-[#3F4139]">
